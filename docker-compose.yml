@@ -1,0 +1,173 @@
+version: "3.9"
+
+networks:
+  it_network:
+    driver: bridge
+  ot_network:
+    driver: bridge
+    # Real segmentation: only the backend (PEP) bridges both networks.
+    # Everything else on ot_network can only be reached from it, and
+    # ot_network services require a valid mTLS client cert on top of that.
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ztp
+      POSTGRES_PASSWORD: ztp_dev_password
+      POSTGRES_DB: ztp
+    ports: ["5433:5432"]  # host:container — avoids clashing with a local Postgres on 5432
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    networks: [it_network]
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:25.0
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin
+    volumes:
+      - ./keycloak/realm-export.json:/opt/keycloak/data/import/realm-export.json
+    ports: ["8080:8080"]
+    networks: [it_network]
+
+  opa:
+    image: openpolicyagent/opa:0.68.0
+    command: ["run", "--server", "--addr=0.0.0.0:8181", "/policies"]
+    volumes:
+      - ./policies:/policies
+    ports: ["8181:8181"]
+    networks: [it_network]
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    environment:
+      OPA_URL: http://opa:8181/v1/data/ztp/access/decision
+      DATABASE_URL: postgresql://ztp:ztp_dev_password@postgres:5432/ztp
+      KEYCLOAK_ISSUER: http://keycloak:8080/realms/ztp
+      KEYCLOAK_AUDIENCE: ztp-backend
+      AUTH_ENFORCE: "false"  # set to "true" once you're driving requests with real Keycloak tokens
+      OPENSEARCH_URL: http://opensearch:9200
+      CERTS_DIR: /certs
+    volumes:
+      - ./certs:/certs:ro
+    depends_on: [postgres, opa, keycloak, opensearch]
+    ports: ["8000:8000"]
+    # The backend is the ONLY service on both networks — it is the policy
+    # enforcement point bridging IT and OT, exactly as the architecture requires.
+    networks: [it_network, ot_network]
+
+  # --- Simulated IT estate (corporate side) --------------------------------
+  corporate_ad:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.simulated_ot
+    environment: {SERVICE_NAME: "corporate-ad", SERVICE_ROLE: "identity-directory"}
+    volumes: ["./certs:/certs:ro"]
+    ports: ["8101:8443"]
+    networks: [it_network]
+
+  remote_operator:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.simulated_ot
+    environment: {SERVICE_NAME: "remote-operator-client", SERVICE_ROLE: "client"}
+    volumes: ["./certs:/certs:ro"]
+    ports: ["8102:8443"]
+    networks: [it_network]
+
+  cloud_service:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.simulated_ot
+    environment: {SERVICE_NAME: "cloud-reporting", SERVICE_ROLE: "cloud"}
+    volumes: ["./certs:/certs:ro"]
+    ports: ["8108:8443"]
+    networks: [it_network]
+
+  # --- Simulated OT estate (isolated network, mTLS-only) -------------------
+  engineering_workstation:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.simulated_ot
+    environment: {SERVICE_NAME: "engineering-workstation", SERVICE_ROLE: "engineering-ws"}
+    volumes: ["./certs:/certs:ro"]
+    ports: ["8103:8443"]
+    networks: [ot_network]
+
+  scada_server:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.simulated_ot
+    environment: {SERVICE_NAME: "scada-server", SERVICE_ROLE: "scada"}
+    volumes: ["./certs:/certs:ro"]
+    ports: ["8104:8443"]
+    networks: [ot_network]
+
+  hmi:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.simulated_ot
+    environment: {SERVICE_NAME: "hmi", SERVICE_ROLE: "hmi"}
+    volumes: ["./certs:/certs:ro"]
+    ports: ["8105:8443"]
+    networks: [ot_network]
+
+  historian:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.simulated_ot
+    environment: {SERVICE_NAME: "historian", SERVICE_ROLE: "historian"}
+    volumes: ["./certs:/certs:ro"]
+    ports: ["8106:8443"]
+    networks: [ot_network]
+
+  plc_1:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.simulated_ot
+    environment: {SERVICE_NAME: "plc-1", SERVICE_ROLE: "plc"}
+    volumes: ["./certs:/certs:ro"]
+    ports: ["8107:8443"]
+    networks: [ot_network]
+
+  # --- Observability (IT side) ----------------------------------------------
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
+    ports: ["9090:9090"]
+    networks: [it_network]
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    ports: ["3000:3000"]
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning
+      - ./grafana/dashboards:/var/lib/grafana/dashboards
+    networks: [it_network]
+
+  opensearch:
+    image: opensearchproject/opensearch:2.16.0
+    environment:
+      - discovery.type=single-node
+      - DISABLE_SECURITY_PLUGIN=true
+      - "OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m"
+    ports: ["9200:9200"]
+    networks: [it_network]
+
+  frontend:
+    build:
+      context: ./frontend
+    ports: ["5173:5173"]
+    depends_on: [backend]
+    networks: [it_network]
+
+volumes:
+  pgdata:
+  grafana-data:

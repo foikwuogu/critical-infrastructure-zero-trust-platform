@@ -1,0 +1,12 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir fastapi uvicorn[standard]
+
+COPY app ./app
+
+EXPOSE 8443
+
+CMD ["sh", "-c", "uvicorn app.simulated_ot.service:app --host 0.0.0.0 --port 8443 --ssl-keyfile /certs/ot-services.key --ssl-certfile /certs/ot-services.crt --ssl-ca-certs /certs/ca.crt --ssl-cert-reqs 2"]

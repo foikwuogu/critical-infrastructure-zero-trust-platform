@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  opa-policy-tests:
+    name: OPA policy tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: open-policy-agent/setup-opa@v2
+        with:
+          version: "0.68.0"
+      - name: Run policy unit tests
+        run: opa test policies/ -v
+      - name: Check policy formatting
+        run: opa fmt --list policies/ | tee /tmp/unformatted.txt && [ ! -s /tmp/unformatted.txt ]
+
+  backend-tests:
+    name: Backend unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -r backend/requirements.txt pytest
+      - name: Run pytest
+        run: python -m pytest tests/ -v
+
+  docker-build:
+    name: Docker image build check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build backend image
+        run: docker build -t ztp-backend:ci ./backend -f backend/Dockerfile
+      - name: Build simulated-OT image
+        run: docker build -t ztp-ot-sim:ci ./backend -f backend/Dockerfile.simulated_ot

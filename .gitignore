@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+backend/app/ml/artifacts/
+node_modules/
+frontend/dist/
+.env
+
+# Never commit private key material - regenerate locally with certs/generate_certs.sh
+certs/*.key
+certs/*.crt
+certs/ca.srl
